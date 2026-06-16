@@ -1,0 +1,467 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=blue!50!black, citecolor=blue!50!black,
+            urlcolor=blue!50!black}
+\usepackage{siunitx}
+
+\title{\textbf{Detección de arritmias en el ECG mediante Ecuaciones\\
+Diferenciales Universales (FitzHugh--Nagumo + red neuronal)\\ y un detector de ritmo complementario}}
+\author{[Autor/es]\\ \small [Institución] }
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+La detección automática de arritmias en el electrocardiograma (ECG) es relevante
+para el monitoreo cardíaco continuo. Proponemos un detector de anomalías basado en
+un modelo \emph{generativo} de la morfología del latido normal: una \emph{Ecuación
+Diferencial Universal} (UDE) que combina el oscilador de FitzHugh--Nagumo con una
+red neuronal que corrige su dinámica. El modelo se entrena únicamente con latidos
+normales y los latidos anómalos se detectan por su error de reconstrucción. Sobre
+la base de datos \emph{MIT-BIH Arrhythmia}, mostramos que (i) el error de
+reconstrucción discrimina los latidos ventriculares fuera de muestra (AUC $0.76$ tras
+una normalización robusta por paciente, sin la cual el umbral absoluto no transfiere
+entre sujetos), si bien un \emph{baseline} trivial de distancia al latido promedio lo
+supera (AUC $0.93$); (ii) los latidos auriculares, de morfología casi
+normal, son indetectables por morfología pero se capturan por su prematuridad
+mediante un detector de intervalos RR; y (iii) un detector híbrido
+(morfología~$\lor$~ritmo), evaluado \emph{fuera de muestra} con umbrales fijados en
+un conjunto de validación independiente, alcanza una sensibilidad global del
+$91\%$ y del $92\%$ para latidos auriculares. Discutimos además dos resultados
+contraintuitivos: entrenar con más registros degradó la detección, y la elección de
+hiperparámetros calibrada sobre el test sobreestima el desempeño.
+\end{abstract}
+
+\section{Introducción}
+
+El electrocardiograma (ECG) registra la actividad eléctrica del corazón a lo largo
+del tiempo. Cada latido normal produce una forma de onda característica (las ondas
+P, el complejo QRS y la onda T) cuya morfología y temporización reflejan la
+conducción eléctrica cardíaca. Una \emph{arritmia} es una alteración de ese patrón;
+puede manifestarse como un cambio de \emph{morfología} (p.\,ej.\ un latido
+ventricular prematuro, originado en el ventrículo, con un QRS ancho y aberrante) o
+como una alteración de \emph{ritmo} (p.\,ej.\ un latido auricular prematuro, que
+nace por encima del nodo aurículo-ventricular y por lo tanto conserva una
+morfología QRS casi normal, pero llega antes de tiempo).
+
+La detección automática de arritmias permite el monitoreo continuo y la alerta
+temprana. Un paradigma habitual es la \emph{detección de anomalías}: en lugar de
+entrenar un clasificador supervisado sobre todas las clases de arritmia (que
+requiere muchos ejemplos etiquetados de cada tipo, a menudo escasos), se entrena un
+modelo del comportamiento \emph{normal} y se marcan como anómalas las observaciones
+que se apartan de él. Este trabajo adopta ese enfoque construyendo un modelo
+\emph{generativo} de la morfología del latido normal.
+
+Para modelar la dinámica del latido empleamos una \emph{Ecuación Diferencial
+Universal} (UDE, por sus siglas en inglés)~\cite{rackauckas2020}. Una UDE es una
+ecuación diferencial en la que parte de la dinámica está dada por un mecanismo
+físico conocido y parte por un componente aprendible (una red neuronal). Esto
+combina la estructura e interpretabilidad de un modelo mecanicista con la
+flexibilidad del aprendizaje automático, y se apoya en los avances en
+diferenciación a través de solvers de ODE introducidos por las \emph{Neural
+Ordinary Differential Equations}~\cite{chen2018}. Como base mecanicista usamos el
+modelo de FitzHugh--Nagumo (FHN)~\cite{fitzhugh1961,nagumo1962}, un sistema
+dinámico de dos variables que produce oscilaciones de tipo excitable y que ha sido
+empleado clásicamente para describir potenciales de acción; su forma de onda
+recuerda cualitativamente a la de un latido.
+
+\paragraph{Objetivos.} (1) Entrenar una UDE de tipo FHN para reconstruir el latido
+ECG normal; (2) evaluar el error de reconstrucción como detector de anomalías; (3)
+analizar de forma rigurosa (sin fuga de datos) su capacidad de generalización entre
+pacientes; y (4) complementar la detección morfológica con un detector de ritmo
+para cubrir las arritmias que la morfología no puede capturar.
+
+\section{Métodos}
+
+\subsection{Datos y preprocesamiento}
+\label{sec:datos}
+
+Utilizamos la \emph{MIT-BIH Arrhythmia Database}~\cite{moody2001,goldberger2000},
+un conjunto público de 48 registros de ECG de dos derivaciones, muestreados a
+$f_s = \SI{360}{Hz}$, con anotaciones latido a latido realizadas por
+cardiólogos. Trabajamos con la primera derivación (tipo II).
+
+Cada señal se preprocesa con un filtro pasabanda de Butterworth
+($0.5$--$\SI{45}{Hz}$) para eliminar la deriva de línea de base y el ruido de alta
+frecuencia, seguido de la sustracción de la línea de base estimada por un filtro de
+mediana. A partir de cada pico R anotado se extrae un \emph{latido} de $301$
+muestras ($120$ antes y $180$ después del pico R, $\approx \SI{836}{ms}$). Cada
+latido $x$ se normaliza de forma robusta,
+\begin{equation}
+\tilde{x} = \mathrm{clip}\!\left(\frac{x - \mu_x}{4\,\sigma_x + \varepsilon},\,
+-1.8,\, 1.8\right),
+\end{equation}
+con $\mu_x, \sigma_x$ la media y el desvío del latido, llevándolo a un rango
+compatible con la amplitud del oscilador FHN.
+
+Las anotaciones se agrupan en tres clases: \textbf{N} (normal, incluye latidos
+normales y bloqueos de rama), \textbf{V} (ventricular, morfología anormal) y
+\textbf{A} (auricular/supraventricular, prematuros).
+
+\subsection{Modelo FHN-UDE}
+
+El estado del modelo es $u=(v,w)$, donde $v$ representa la variable rápida
+(análoga al voltaje, que comparamos con la señal ECG) y $w$ una variable lenta de
+recuperación. La dinámica combina el mecanismo de FitzHugh--Nagumo con una red
+neuronal $\mathrm{NN}_\theta$ que corrige la ecuación de $v$:
+\begin{align}
+\frac{dv}{dt} &= c\left(v - \tfrac{1}{3}v^3 - w + \mathrm{NN}_\theta(v,w)\right),\\
+\frac{dw}{dt} &= \frac{1}{\tau}\left(v + a - b\,w\right).
+\end{align}
+La red $\mathrm{NN}_\theta:\mathbb{R}^2\!\to\!\mathbb{R}$ es un perceptrón
+multicapa ($2\!\to\!32\!\to\!32\!\to\!1$, activaciones $\tanh$). Los parámetros
+físicos $c,\tau,a,b$ y los pesos $\theta$ se entrenan conjuntamente
+($1189$ parámetros en total). El término $\mathrm{NN}_\theta$ es el componente
+``universal'': absorbe la discrepancia entre la dinámica idealizada de FHN y la
+forma real del latido.
+
+\subsection{Entrenamiento}
+\label{sec:entrenamiento}
+
+El objetivo es ajustar el modelo para que, integrado desde una condición inicial,
+reproduzca el \emph{latido promedio normal} $\bar{x}$ (promedio de todos los latidos
+N normalizados de los registros de entrenamiento). La pérdida es el error
+cuadrático medio entre la trayectoria predicha $\hat{v}(t)$ y $\bar{x}$:
+\begin{equation}
+\mathcal{L}(\theta) = \frac{1}{T}\sum_{t=1}^{T}\big(\bar{x}_t - \hat{v}_t\big)^2 .
+\end{equation}
+La integración de la ODE se realiza con un método de Runge--Kutta de cuarto orden
+(RK4) de paso fijo, vectorizado para resolver lotes de latidos simultáneamente. El
+entrenamiento procede en cuatro fases para estabilizar la optimización: (1)
+\emph{multiple shooting} (la trayectoria se divide en segmentos con condiciones
+iniciales propias y un término de continuidad, lo que evita gradientes
+inestables en trayectorias largas); (2) descenso por gradiente con Adam sobre la
+trayectoria completa; (3) refinamiento con L-BFGS; y (4) un \emph{fine-tuning} sobre
+latidos individuales (no sólo el promedio). Todo el cómputo se realiza en
+precisión \texttt{float32} sobre CPU.
+
+\subsection{Detección}
+\label{sec:deteccion}
+
+\paragraph{Morfología (error de reconstrucción).} Para un latido nuevo, se
+reconstruye su trayectoria con el modelo (RK4, dividiendo el latido en 5 segmentos
+re-anclados al valor real al inicio de cada uno) y se calcula el MSE \emph{promediado
+por muestra} sobre todo el latido. Un latido de morfología anormal (V) produce un
+error alto.
+
+\paragraph{Normalización por paciente.} La escala absoluta del error de
+reconstrucción varía entre sujetos (distinto ruido, amplitud, morfología basal). En
+consecuencia, un umbral absoluto no transfiere entre pacientes. Normalizamos el
+error de cada latido respecto del propio registro mediante una estandarización
+robusta (mediana y desviación absoluta mediana, MAD):
+\begin{equation}
+z = \frac{e - \mathrm{med}_r(e)}{1.4826\,\mathrm{MAD}_r(e)},
+\end{equation}
+donde $\mathrm{med}_r$ y $\mathrm{MAD}_r$ se calculan sobre los latidos del registro
+$r$. Esta calibración es \emph{no supervisada} (no usa etiquetas).
+
+\paragraph{Ritmo (intervalos RR).} Los latidos auriculares conservan morfología
+casi normal pero son prematuros. Definimos el \emph{índice de prematuridad} de cada
+latido como el cociente entre su intervalo RR previo y la mediana local de los RR en
+una ventana de $\pm 10$ latidos; un valor inferior a un umbral indica prematuridad.
+
+\paragraph{Híbrido.} Un latido se marca como anómalo si su error-z supera el umbral
+morfológico \textbf{o} si es prematuro.
+
+\paragraph{Comparaciones.} Para dimensionar el aporte del modelo evaluamos además
+(a) la reconstrucción por \emph{disparo único} (un solo segmento, simulación autónoma
+del ODE) y (b) un \emph{baseline} sin modelo: el MSE entre cada latido y el latido
+promedio normal de los registros de entrenamiento.
+
+\subsection{Protocolo de evaluación}
+\label{sec:protocolo}
+
+Para evitar fuga de información, dividimos los registros en tres grupos disjuntos:
+\textbf{entrenamiento} (registros 100, 105), \textbf{validación} (108, 111, 114,
+116, 118, 121, 124; sólo latidos normales, usados para fijar los umbrales a una
+especificidad objetivo del $90\%$) y \textbf{test} (103, 106, 119, 200, 208, 210,
+214, 219, 223, 233; usados sólo para reportar métricas). De este modo, ningún
+umbral ni hiperparámetro ``ve'' el conjunto de test. Reportamos sensibilidad,
+especificidad, precisión, $F_1$ y el área bajo la curva ROC (AUC), que es
+independiente del umbral. Acompañamos las métricas principales con intervalos de
+confianza del $95\%$ (IC$_{95}$) estimados por \emph{bootstrap} sobre los latidos de
+test ($B=2000$ remuestreos con reemplazo).
+
+\section{Resultados}
+
+\subsection{Reconstrucción del latido normal}
+
+El modelo entrenado reproduce la morfología del latido promedio normal
+(Figura~\ref{fig:recon}). En la simulación autónoma desde una única condición inicial
+(disparo único) el MSE es de $\approx 0.054$ en unidades normalizadas: el oscilador,
+intrínsecamente suave, no alcanza el pico R del QRS. La reconstrucción por segmentos
+---que es la que emplea el detector, re-anclando $v$ al valor real al inicio de cada
+tramo--- reduce el MSE a $\approx 0.029$ y captura correctamente el complejo QRS y la
+onda T. Como \emph{detector}, en cambio, el disparo único es prácticamente
+inservible (AUC $\approx 0.53$, indistinguible del azar): la simulación autónoma se
+aparta de la señal de igual modo en latidos normales y anómalos. Sólo la
+reconstrucción por segmentos produce un error con poder discriminativo, y es por eso
+la que emplea el detector. En ambos casos la componente aprendida $\mathrm{NN}_\theta$
+es la que permite ajustar la forma real más allá de lo que el FHN puro lograría.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.8\linewidth]{figs/reconstruccion.pdf}
+\caption{Reconstrucción del latido promedio normal por el modelo FHN-UDE
+(línea punteada) frente al objetivo (línea sólida). \textbf{(a)} Disparo único:
+simulación autónoma del ODE desde una sola condición inicial; el oscilador,
+intrínsecamente suave, no alcanza el pico R del QRS. \textbf{(b)} Reconstrucción
+por segmentos (5 tramos, re-anclando $v$ al valor real al inicio de cada tramo,
+líneas punteadas verticales), que es la que emplea el detector; el ajuste ---y en
+particular el pico--- mejora notablemente.}
+\label{fig:recon}
+\end{figure}
+
+\subsection{Detección morfológica y el problema de transferencia del umbral}
+
+Como discriminador, el error de reconstrucción separa razonablemente los latidos
+ventriculares de los normales: en test alcanza un \textbf{AUC de $0.82$}
+(IC$_{95}$ $[0.81,0.82]$) con el error crudo. Sin embargo, al fijar
+el umbral de forma honesta sobre un conjunto de validación independiente, la
+sensibilidad de la morfología \emph{cruda} se desploma al $6\%$: el umbral calibrado
+en otros pacientes no transfiere, porque la escala del error es específica de cada
+sujeto.
+
+La \textbf{normalización por paciente} resuelve este problema. Con el error-z, el
+umbral fijado en validación aterriza en la especificidad objetivo ($91.5\%$ en test)
+y la sensibilidad morfológica sube a $40\%$ ($F_1$ de $0.11$ a $0.46$; AUC
+normalizado $0.76$, IC$_{95}$ $[0.75,0.76]$). La
+Figura~\ref{fig:disterr} muestra que, tras normalizar, los latidos V se separan de
+los N, mientras que los A permanecen indistinguibles de los normales (su morfología
+es normal). La Figura~\ref{fig:roc} (izquierda) muestra la curva ROC correspondiente.
+
+\begin{figure}[ht]
+\centering
+\begin{subfigure}{0.48\linewidth}
+  \includegraphics[width=\linewidth]{figs/dist_error.pdf}
+  \caption{Error de reconstrucción (z por paciente).}
+  \label{fig:disterr}
+\end{subfigure}\hfill
+\begin{subfigure}{0.48\linewidth}
+  \includegraphics[width=\linewidth]{figs/prematuridad.pdf}
+  \caption{Índice de prematuridad (RR).}
+  \label{fig:prem}
+\end{subfigure}
+\caption{Distribución de las dos características por clase de latido (test). El error
+morfológico separa V de N pero no A; la prematuridad separa tanto V como A de N.}
+\end{figure}
+
+\subsection{Comparación con un baseline sin modelo}
+\label{sec:baseline}
+
+Para dimensionar el aporte del modelo, comparamos el detector morfológico FHN-UDE
+contra un \emph{baseline} trivial que no usa modelo alguno: el MSE entre cada latido
+y el latido promedio normal de los registros de entrenamiento. La
+Tabla~\ref{tab:baseline} resume los AUC morfológicos fuera de muestra con sus
+intervalos de confianza. El resultado es contundente: el baseline \emph{supera} al
+FHN-UDE, tanto con el error crudo ($0.96$ vs $0.82$) como tras la normalización por
+paciente ($0.93$ vs $0.76$), y los intervalos de confianza no se solapan. La
+explicación es coherente con el resto del análisis: la reconstrucción por segmentos
+re-ancla la trayectoria al valor real al inicio de cada tramo, lo que permite al
+modelo seguir parcialmente incluso a los latidos anómalos y reducir la brecha de
+error que los delata; la distancia a una plantilla fija no padece ese efecto.
+
+\begin{table}[ht]
+\centering
+\caption{AUC morfológico fuera de muestra (test) con IC$_{95}$ por \emph{bootstrap}
+($B=2000$). Un baseline de distancia al latido promedio, sin modelo ni entrenamiento,
+supera al FHN-UDE como discriminador de morfología.}
+\label{tab:baseline}
+\begin{tabular}{lcc}
+\toprule
+Detector morfológico & AUC (crudo) & AUC ($z$ por paciente) \\
+\midrule
+FHN-UDE (disparo único)        & $0.53\,[0.52,0.54]$ & $0.55\,[0.54,0.56]$ \\
+FHN-UDE (por segmentos)        & $0.82\,[0.81,0.82]$ & $0.76\,[0.75,0.76]$ \\
+Baseline (dist.\ al promedio)  & $\mathbf{0.96}\,[0.95,0.96]$ & $\mathbf{0.93}\,[0.92,0.93]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Detección de ritmo y detector híbrido}
+
+El detector de prematuridad por intervalos RR captura los latidos auriculares
+(Figura~\ref{fig:prem}): de forma aislada alcanza un \textbf{AUC de $0.90$}
+(IC$_{95}$ $[0.90,0.91]$) y una sensibilidad para auriculares del $91\%$, frente al
+$\sim 6\%$ de la morfología cruda.
+Como los latidos ventriculares también suelen ser prematuros, el detector de ritmo
+los captura igualmente.
+
+El detector \textbf{híbrido} combina ambas señales. La Tabla~\ref{tab:resultados}
+resume las métricas \emph{fuera de muestra} (umbrales fijados en validación). El
+híbrido detecta el $91\%$ (IC$_{95}$ $[0.91,0.92]$) de las arritmias y el $92\%$
+(IC$_{95}$ $[0.88,0.96]$, intervalo amplio por las pocas auriculares) de las
+auriculares, a costa de una menor especificidad ($76\%$) por la suma de falsos
+positivos de ambos detectores. La Figura~\ref{fig:roc} (derecha) muestra la matriz de confusión del
+híbrido.
+
+\begin{table}[ht]
+\centering
+\caption{Métricas de detección en el conjunto de test, con umbrales fijados en un
+conjunto de validación independiente (sin fuga de datos). SensV y SensA: sensibilidad
+para latidos ventriculares y auriculares.}
+\label{tab:resultados}
+\begin{tabular}{lcccccc}
+\toprule
+Detector & Sens. & Espec. & Prec. & $F_1$ & SensV & SensA \\
+\midrule
+Morfología-z (FHN) & 0.40 & 0.92 & 0.54 & 0.46 & 0.41 & 0.24 \\
+Ritmo (RR)         & 0.84 & 0.83 & 0.55 & 0.66 & 0.84 & \textbf{0.91} \\
+\textbf{Híbrido (z-morf $\lor$ RR)} & \textbf{0.91} & 0.76 & 0.48 & 0.63 & \textbf{0.91} & \textbf{0.92} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\begin{subfigure}{0.46\linewidth}
+  \includegraphics[width=\linewidth]{figs/roc.pdf}
+\end{subfigure}\hfill
+\begin{subfigure}{0.44\linewidth}
+  \includegraphics[width=\linewidth]{figs/confusion.pdf}
+\end{subfigure}
+\caption{Desempeño de los detectores fuera de muestra. \textbf{(Izquierda)} Curvas
+ROC en test: el baseline de plantilla (AUC $0.93$) y el ritmo RR (AUC $0.90$) superan
+a la morfología FHN normalizada (AUC $0.76$). \textbf{(Derecha)} Matriz de confusión
+del detector híbrido.}
+\label{fig:roc}
+\end{figure}
+
+\subsection{Resultados de diseño contraintuitivos}
+
+Dos observaciones metodológicas merecen destacarse:
+\begin{itemize}
+\item \textbf{Más datos de entrenamiento empeoraron la detección.} Entrenar con 9
+registros normales en lugar de 2 redujo el AUC morfológico de $0.82$ a $0.65$. Con
+mayor variedad de latidos normales el modelo aprende un reconstructor más genérico
+que también reconstruye bien los latidos anómalos, reduciendo justamente la brecha
+de error que permite detectarlos. Esta comparación se apoya en una única partición,
+por lo que conviene leerla como un indicio cualitativo más que como evidencia
+concluyente.
+\item \textbf{Calibrar sobre el test sobreestima el desempeño.} Fijar el umbral sobre
+el propio conjunto de test daba una sensibilidad morfológica ``optimista'' del $30\%$
+que, evaluada honestamente, era del $6\%$ (o del $40\%$ tras normalizar por paciente).
+Esto subraya la importancia del conjunto de validación independiente.
+\end{itemize}
+
+\section{Discusión y conclusiones}
+
+Presentamos un detector de arritmias que combina un modelo generativo de la
+morfología del latido (una UDE de tipo FitzHugh--Nagumo con corrección neuronal) con
+un detector de ritmo basado en intervalos RR. Los resultados, evaluados sin fuga de
+datos, muestran que cada componente cubre un tipo distinto de anomalía: la morfología
+detecta latidos ventriculares y el ritmo detecta los auriculares (y también los
+ventriculares, que son prematuros). El detector híbrido alcanza una sensibilidad
+global del $91\%$.
+
+Dos hallazgos son los más relevantes para la práctica. Primero, el error de
+reconstrucción, aunque informativo, \emph{no es directamente desplegable}: su escala
+depende del paciente y un umbral fijo no generaliza. La normalización robusta por
+sujeto resuelve esto y es, junto con el esquema híbrido, una contribución que aplica
+con independencia del modelo morfológico subyacente. Segundo, y de forma autocrítica,
+un \emph{baseline} trivial de distancia al latido promedio supera al FHN-UDE como
+detector morfológico (Tabla~\ref{tab:baseline}): el re-anclaje por segmentos que el
+modelo necesita para reconstruir le permite también seguir a los latidos anómalos y
+diluye su poder discriminativo. El valor del FHN-UDE en este trabajo reside, por
+tanto, en ser un modelo \emph{generativo e interpretable} de la dinámica del latido
+---que combina un mecanismo físico con una corrección aprendida--- más que en ser el
+detector más preciso; para la detección pura de morfología una plantilla simple es
+preferible, y combinarla con el detector de ritmo es una vía directa de mejora futura.
+Por último, el experimento de entrenamiento con más registros ilustra que, en
+detección de anomalías, un modelo \emph{demasiado} general puede ser peor, porque
+aprende a reconstruir también lo anómalo.
+
+Una limitación es que la clase auricular tiene pocos ejemplos en el test ($n=143$), por
+lo que su sensibilidad tiene un intervalo de confianza amplio; además, el detector de
+ritmo asume picos R correctamente detectados (aquí se usan las anotaciones de
+referencia; en un sistema real se emplearía un detector de QRS como
+Pan--Tompkins~\cite{pan1985}). Como trabajo futuro proponemos: (i)
+calibrar la normalización con una ventana inicial de latidos normales confirmados por
+paciente; (ii) validación cruzada por registro para estimar mejor la incertidumbre; y
+(iii) explorar características morfológicas localizadas (p.\,ej.\ restringidas a la
+ventana del QRS) que complementen el MSE global.
+
+\section*{Agradecimientos}
+\addcontentsline{toc}{section}{Agradecimientos}
+
+Los autores utilizaron un asistente de programación basado en un modelo de lenguaje
+(Claude, Anthropic) para acelerar la refactorización y optimización del código (lectura
+local de datos, vectorización del solver, mejoras de rendimiento), para el diseño y la
+ejecución de los experimentos de evaluación, y para asistir en la redacción de este
+informe. Todos los resultados, ecuaciones, cifras y conclusiones fueron verificados
+manualmente por los autores mediante la ejecución reproducible del código. La
+responsabilidad sobre el contenido es enteramente de los autores.
+
+\section*{Datos y Software}
+\addcontentsline{toc}{section}{Datos y Software}
+
+\textbf{Datos.} Este trabajo utiliza la \emph{MIT-BIH Arrhythmia Database}, de acceso
+público a través de PhysioNet~\cite{moody2001,goldberger2000}
+(\url{https://physionet.org/content/mitdb/}), bajo la licencia \emph{Open Data Commons
+Attribution License v1.0}.
+
+\textbf{Software.} El proyecto se desarrolló en Python con \texttt{PyTorch}
+2.x~\cite{paszke2019} (la integración de la ODE emplea un solver Runge--Kutta de cuarto
+orden de paso fijo implementado a medida, sin dependencias de integración externas),
+\texttt{NumPy}~\cite{harris2020}, \texttt{SciPy}~\cite{virtanen2020}, \texttt{wfdb}
+(lectura de registros PhysioNet) y \texttt{Matplotlib}/\texttt{Plotly} para las figuras.
+El código desarrollado, junto con
+las instrucciones de reproducción y el cuaderno de resultados, está disponible en
+\url{https://github.com/usuario/fhn-ude-ecg} bajo licencia MIT.
+\emph{(Reemplazar \texttt{usuario/fhn-ude-ecg} por el enlace real del repositorio.)}
+
+\begin{thebibliography}{9}
+
+\bibitem{fitzhugh1961} R. FitzHugh, ``Impulses and physiological states in
+theoretical models of nerve membrane,'' \emph{Biophysical Journal}, vol.~1, no.~6,
+pp.~445--466, 1961.
+
+\bibitem{nagumo1962} J. Nagumo, S. Arimoto y S. Yoshizawa, ``An active pulse
+transmission line simulating nerve axon,'' \emph{Proceedings of the IRE}, vol.~50,
+no.~10, pp.~2061--2070, 1962.
+
+\bibitem{chen2018} R. T. Q. Chen, Y. Rubanova, J. Bettencourt y D. Duvenaud, ``Neural
+Ordinary Differential Equations,'' en \emph{Advances in Neural Information Processing
+Systems (NeurIPS)}, 2018.
+
+\bibitem{rackauckas2020} C. Rackauckas et al., ``Universal Differential Equations for
+Scientific Machine Learning,'' \emph{arXiv:2001.04385}, 2020.
+
+\bibitem{moody2001} G. B. Moody y R. G. Mark, ``The impact of the MIT-BIH Arrhythmia
+Database,'' \emph{IEEE Engineering in Medicine and Biology Magazine}, vol.~20, no.~3,
+pp.~45--50, 2001.
+
+\bibitem{goldberger2000} A. L. Goldberger et al., ``PhysioBank, PhysioToolkit, and
+PhysioNet: Components of a New Research Resource for Complex Physiologic Signals,''
+\emph{Circulation}, vol.~101, no.~23, pp.~e215--e220, 2000.
+
+\bibitem{paszke2019} A. Paszke et al., ``PyTorch: An Imperative Style, High-Performance
+Deep Learning Library,'' en \emph{Advances in Neural Information Processing Systems
+(NeurIPS)}, 2019.
+
+\bibitem{harris2020} C. R. Harris et al., ``Array programming with NumPy,''
+\emph{Nature}, vol.~585, pp.~357--362, 2020.
+
+\bibitem{virtanen2020} P. Virtanen et al., ``SciPy 1.0: fundamental algorithms for
+scientific computing in Python,'' \emph{Nature Methods}, vol.~17, pp.~261--272, 2020.
+
+\bibitem{pan1985} J. Pan y W. J. Tompkins, ``A Real-Time QRS Detection Algorithm,''
+\emph{IEEE Transactions on Biomedical Engineering}, vol.~BME-32, no.~3, pp.~230--236,
+1985.
+
+\end{thebibliography}
+
+\end{document}

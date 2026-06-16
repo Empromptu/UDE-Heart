@@ -1,0 +1,15 @@
+# Datos MIT-BIH (se descargan con wfdb.dl_database)
+mitdb/
+
+# Checkpoints del modelo
+*.pt
+
+# Artefactos de evaluación
+*.npz
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/

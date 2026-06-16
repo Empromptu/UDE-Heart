@@ -1,0 +1,323 @@
+==========================================================================
+  EL PROYECTO EN PALABRAS SENCILLAS
+  Detección de arritmias en el ECG con un modelo "físico + red neuronal"
+==========================================================================
+
+Este archivo explica TODO el proyecto en lenguaje simple, paso a paso,
+para que puedas presentarlo aunque no seas experto en el tema.
+
+Leelo de arriba hacia abajo: cada sección se apoya en la anterior.
+
+
+--------------------------------------------------------------------------
+1) ¿QUÉ PROBLEMA QUEREMOS RESOLVER?
+--------------------------------------------------------------------------
+
+El ECG (electrocardiograma) es el dibujo de la actividad eléctrica del
+corazón. Cada latido normal tiene una forma característica (las ondas
+P, QRS y T): una "joroba" chiquita, un pico alto y angosto, y otra
+joroba.
+
+Una ARRITMIA es un latido que sale mal. Hay dos maneras de salir mal:
+
+  a) Mala FORMA (morfología): el latido tiene un dibujo raro, distinto
+     al normal. Ejemplo: un latido ventricular (V), que nace en el lugar
+     equivocado del corazón y produce un pico ancho y deforme.
+
+  b) Mal TIEMPO (ritmo): el latido tiene forma casi normal, PERO llega
+     antes de tiempo. Ejemplo: un latido auricular (A), que se adelanta.
+
+OBJETIVO: detectar automáticamente los latidos anómalos, para poder
+monitorear pacientes de forma continua y dar alertas tempranas.
+
+
+--------------------------------------------------------------------------
+2) LA IDEA CLAVE: "DETECCIÓN DE ANOMALÍAS"
+--------------------------------------------------------------------------
+
+En vez de enseñarle a la computadora cómo es CADA tipo de arritmia
+(que son muchas y hay pocos ejemplos de cada una), hacemos lo contrario:
+
+  >> Le enseñamos solamente cómo es un latido NORMAL.
+  >> Después, todo lo que NO se parece a lo normal, lo marcamos como
+     sospechoso (anómalo).
+
+Analogía: es como un guardia de seguridad que se aprende de memoria la
+cara de los empleados. No necesita conocer a todos los ladrones del
+mundo; le alcanza con notar "esta cara no la reconozco".
+
+
+--------------------------------------------------------------------------
+3) LOS DATOS
+--------------------------------------------------------------------------
+
+Usamos la base de datos pública "MIT-BIH Arrhythmia Database":
+
+  - 48 grabaciones de ECG de pacientes reales.
+  - Cada latido está etiquetado por cardiólogos (normal, ventricular,
+    auricular, etc.). Esas etiquetas son nuestra "verdad" para evaluar.
+
+Preparación de la señal (limpieza):
+  - Filtramos ruido y la "deriva" lenta de la línea de base.
+  - Recortamos cada latido en una ventanita de 301 puntos centrada en
+    el pico del latido (R).
+  - Normalizamos cada latido (lo escalamos) para que todos estén en un
+    rango parecido.
+
+Agrupamos los latidos en 3 clases:
+  N = normal      V = ventricular (mala forma)      A = auricular (adelantado)
+
+
+--------------------------------------------------------------------------
+4) EL MODELO: ¿CÓMO "APRENDEMOS" EL LATIDO NORMAL?
+--------------------------------------------------------------------------
+
+Queremos un modelo que sepa DIBUJAR un latido normal. Para eso usamos
+una combinación de dos cosas (esto es lo más original del trabajo):
+
+  PARTE 1 - FÍSICA CONOCIDA (FitzHugh-Nagumo, "FHN"):
+     Es una ecuación clásica que describe cómo se "excita" una célula
+     (como una neurona o el corazón). Genera oscilaciones parecidas a
+     un latido. Es como tener el "esqueleto" físico del latido.
+     PERO: por sí sola es demasiado suave y no logra el pico filoso del
+     QRS. Le falta detalle.
+
+  PARTE 2 - RED NEURONAL (la parte que aprende):
+     Una pequeña red neuronal que "corrige" a la física. Aprende todo
+     lo que la ecuación física no puede capturar, para que el dibujo
+     final se parezca de verdad al latido real.
+
+A esta combinación "física + red neuronal" se la llama
+ECUACIÓN DIFERENCIAL UNIVERSAL (UDE).
+
+Analogía: la física es un boceto a lápiz; la red neuronal es el artista
+que le agrega los detalles finos para que quede igual al original.
+
+Lo bueno de mezclar ambas: tenemos la interpretabilidad y estructura de
+un modelo físico, MÁS la flexibilidad del aprendizaje automático.
+
+
+--------------------------------------------------------------------------
+5) EL ENTRENAMIENTO
+--------------------------------------------------------------------------
+
+Le pedimos al modelo que reproduzca el "latido promedio normal" (el
+dibujo típico de un latido sano, promediado de los pacientes de
+entrenamiento).
+
+El modelo ajusta sus parámetros (los de la física y los de la red) hasta
+que su dibujo se parece lo más posible al latido normal real. Se mide
+el error con el MSE (error cuadrático medio = qué tan lejos está la
+curva dibujada de la curva objetivo).
+
+Importante: SOLO se entrena con latidos NORMALES. El modelo nunca ve
+arritmias durante el entrenamiento (coherente con la idea de la sección 2).
+
+
+--------------------------------------------------------------------------
+6) ¿CÓMO DETECTAMOS UNA ARRITMIA? (DOS DETECTORES)
+--------------------------------------------------------------------------
+
+DETECTOR 1 - POR FORMA (morfología):
+   Le damos un latido nuevo al modelo y le pedimos que lo reconstruya.
+   - Si es NORMAL, el modelo lo reconstruye bien -> error CHICO.
+   - Si tiene forma rara (ventricular), el modelo no sabe dibujarlo
+     -> error GRANDE.
+   Conclusión: ERROR GRANDE = sospechoso.
+
+   Esto funciona bien para los ventriculares (V), que tienen forma rara.
+   Pero NO sirve para los auriculares (A), porque su forma es casi
+   normal: el modelo los reconstruye bien y el error queda chico.
+
+DETECTOR 2 - POR TIEMPO (ritmo, intervalos RR):
+   Miramos cuánto tarda entre un latido y el anterior (intervalo "RR").
+   Si un latido llega mucho antes que el ritmo de su entorno, está
+   "adelantado" -> sospechoso.
+   Esto SÍ atrapa a los auriculares (A), que se adelantan. Y de paso
+   también atrapa a muchos ventriculares (que también suelen adelantarse).
+
+DETECTOR HÍBRIDO (la combinación final):
+   Marcamos un latido como anómalo si:
+        tiene mala FORMA   O   llega en mal TIEMPO.
+   Así cubrimos los dos tipos de arritmia con un solo sistema.
+
+
+--------------------------------------------------------------------------
+7) CÓMO EVALUAMOS (SIN HACER TRAMPA)
+--------------------------------------------------------------------------
+
+Esto es clave para que los resultados sean creíbles. Separamos las
+grabaciones en 3 grupos que NO se mezclan:
+
+  - ENTRENAMIENTO: para aprender el latido normal.
+  - VALIDACIÓN: para elegir los "umbrales" (el punto de corte que decide
+    cuándo algo es sospechoso).
+  - TEST: SOLO para medir el resultado final. El sistema nunca lo vio.
+
+Regla de oro: ningún número de ajuste se decide mirando el test. Así el
+resultado refleja lo que pasaría con pacientes nuevos de verdad.
+
+Métricas que usamos:
+  - Sensibilidad: de todas las arritmias reales, ¿cuántas detecté?
+  - Especificidad: de todos los latidos normales, ¿cuántos dejé pasar
+    bien (sin falsa alarma)?
+  - AUC: una nota de 0 a 1 que mide qué tan bien el detector SEPARA
+    normales de anómalos, sin depender del punto de corte.
+    (0.5 = al azar; 1.0 = perfecto).
+
+
+--------------------------------------------------------------------------
+8) RESULTADOS (los números, ya verificados ejecutando el código)
+--------------------------------------------------------------------------
+
+DETECTOR POR FORMA (el modelo física + IA):
+   - Separa los ventriculares con un AUC de 0.82 (con el error crudo).
+   - PERO con un umbral fijo su sensibilidad real es solo 6% (ver
+     sección 9, el hallazgo del umbral).
+   - Al normalizar por paciente sube a 40% (AUC 0.76).
+   - Detalle: el modelo solo sirve reconstruyendo el latido "por tramos".
+     Si lo simula de un tirón, falla y no distingue nada (AUC 0.53, que
+     es como tirar una moneda).
+
+DETECTOR POR TIEMPO (ritmo):
+   - Atrapa muy bien los auriculares: AUC = 0.90.
+   - Sensibilidad para auriculares: 91%.
+
+DETECTOR HÍBRIDO (forma O tiempo) -> el resultado final:
+   - Detecta el 91% de TODAS las arritmias.
+   - Detecta el 92% de las auriculares.
+   - Costo: baja un poco la especificidad (76%), es decir, da algunas
+     más falsas alarmas (lógico: al sumar dos detectores, se suman
+     también sus falsos positivos).
+
+>>> UN HALLAZGO HONESTO E IMPORTANTE (la comparación justa) <<<
+   Comparamos nuestro modelo sofisticado contra el método más simple
+   posible: medir cuánto se parece cada latido a un "latido promedio
+   normal" (sin modelo, sin IA, sin entrenar nada).
+   Resultado: el método simple GANA.
+       - Método simple:   AUC 0.93
+       - Nuestro modelo:  AUC 0.76
+   ¿Por qué? Nuestro modelo, para reconstruir un latido, va "mirándolo"
+   por pedazos del latido real. Esa ayuda es tan grande que termina
+   reconstruyendo bien hasta los latidos malos, y entonces le cuesta
+   distinguirlos. El método simple no tiene esa trampa.
+   Moraleja: el modelo física+IA vale como MODELO INTERPRETABLE del
+   latido (entiende su dinámica), pero NO como el mejor detector de forma;
+   para eso, lo simple gana. Lo decimos abiertamente en el informe: es
+   parte de hacer ciencia honesta.
+
+En una frase: el sistema completo detecta más de 9 de cada 10 arritmias,
+aunque la parte de "forma" la hace mejor un método simple que el modelo.
+
+
+--------------------------------------------------------------------------
+9) EL HALLAZGO MÁS IMPORTANTE (y más fácil de explicar mal)
+--------------------------------------------------------------------------
+
+"El error de reconstrucción es informativo (AUC 0.82) pero NO se puede
+usar tal cual: su escala depende del paciente."
+
+¿Qué significa? El nivel del error cambia de un paciente a otro (uno
+tiene la señal más limpia, otro más ruidosa). Entonces un único punto
+de corte fijo no le sirve a todos:
+
+   - Paciente A (limpio):  normales ~0.02, anómalos ~0.05
+   - Paciente B (ruidoso): normales ~0.08, anómalos ~0.12
+
+Dentro de cada paciente se separan bien. Pero NO hay un solo umbral que
+funcione para los dos:
+   - Si el corte es bajo, en B marca TODOS los normales como anómalos.
+   - Si el corte es alto, en A no detecta NINGÚN anómalo.
+
+Por eso, con umbral fijo, la sensibilidad cae al 6%.
+
+LA SOLUCIÓN: normalizar el error POR PACIENTE (medir el error de cada
+latido en relación al propio paciente, no en valor absoluto). Así todos
+quedan en una misma escala y el mismo umbral sí sirve para todos.
+Resultado: la sensibilidad sube de 6% a 40%.
+
+Analogía: es como las notas de distintos profesores. Un 7 con un profe
+exigente vale más que un 7 con uno flexible. Si querés comparar alumnos
+de distintos profes, no podés usar la nota cruda: tenés que normalizar
+respecto a cómo califica cada profe.
+
+
+--------------------------------------------------------------------------
+10) DOS RESULTADOS CURIOSOS (que muestran rigor)
+--------------------------------------------------------------------------
+
+a) "Más datos empeoraron el detector."
+   Al entrenar con 9 grabaciones en vez de 2, el AUC bajó de 0.82 a 0.65.
+   ¿Por qué? Con más variedad de latidos normales, el modelo se vuelve
+   tan bueno reconstruyendo que termina reconstruyendo bien hasta los
+   anómalos. Y si reconstruye bien todo, ya no distingue lo anómalo.
+   Moraleja: en detección de anomalías, un modelo DEMASIADO general
+   puede ser peor.
+
+b) "Calibrar mirando el test infla los resultados."
+   Si elegíamos el umbral mirando el propio test, parecía dar 30% de
+   sensibilidad. Pero medido honestamente (umbral elegido en validación)
+   era 6%. Esto demuestra por qué NO hay que hacer trampa con el test.
+
+
+--------------------------------------------------------------------------
+11) CONCLUSIONES (para cerrar la presentación)
+--------------------------------------------------------------------------
+
+  - Construimos un detector de arritmias combinando un modelo "físico +
+    red neuronal" (que aprende la FORMA del latido normal) con un
+    detector de RITMO (que mira el tiempo entre latidos).
+
+  - Cada parte cubre un tipo de arritmia distinto: la forma atrapa a los
+    ventriculares; el ritmo atrapa a los auriculares.
+
+  - El sistema híbrido detecta el 91% de las arritmias.
+
+  - Lección práctica más valiosa: el error de forma trae información
+    útil, pero para usarlo en pacientes nuevos HAY que normalizarlo por
+    paciente; un umbral fijo no generaliza.
+
+  - Fuimos honestos: comparamos contra un método simple y resultó que,
+    para la FORMA, lo simple detecta mejor que nuestro modelo. Por eso
+    el aporte del modelo física+IA no es "ganar en detección", sino ser
+    un modelo interpretable de cómo se comporta el latido.
+
+  - Hicimos todo evaluando con rigor (sin fuga de datos), lo que también
+    reveló trampas comunes (más datos no siempre ayuda; nunca calibrar
+    sobre el test).
+
+LIMITACIONES Y TRABAJO FUTURO:
+  - Hay pocos latidos auriculares en el test (solo 143), así que ese
+    número tiene incertidumbre.
+  - El detector de ritmo asume que los picos de cada latido ya están
+    bien marcados.
+  - A futuro: calibrar con una ventanita inicial de latidos normales de
+    cada paciente, y probar características de forma más localizadas.
+
+
+--------------------------------------------------------------------------
+12) GLOSARIO RÁPIDO (por si te preguntan)
+--------------------------------------------------------------------------
+
+  ECG ............. dibujo de la actividad eléctrica del corazón.
+  Latido N/V/A .... Normal / Ventricular (mala forma) / Auricular (adelantado).
+  FHN ............. ecuación física clásica que imita un latido.
+  Red neuronal .... la parte del modelo que aprende a corregir la física.
+  UDE ............. "física + red neuronal" trabajando juntas.
+  MSE / error ..... qué tan lejos quedó el dibujo del modelo del real.
+  Umbral .......... el corte que decide "esto es sospechoso o no".
+  AUC ............. nota de 0 a 1 de qué tan bien separa normal de anómalo.
+  Sensibilidad .... % de arritmias reales que detectamos.
+  Especificidad ... % de normales que dejamos pasar sin falsa alarma.
+  Normalizar por
+  paciente ........ medir el error relativo a cada paciente, no absoluto.
+  Baseline ........ método de comparación más simple posible; sirve para
+                    saber si el modelo complejo realmente aporta algo.
+
+==========================================================================
+  FIN. Si tenés que decir UNA sola frase:
+  "Le enseñamos a la máquina cómo es un latido sano (con física + IA);
+   lo que no encaja en forma o en tiempo, lo marcamos como arritmia, y
+   así detectamos el 91% de las arritmias. Y, siendo honestos, para la
+   forma un método simple funciona aún mejor que nuestro modelo."
+==========================================================================
